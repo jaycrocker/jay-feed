@@ -90,7 +90,7 @@
   function live(c) { return !(c.expires && Date.parse(c.expires) < now().getTime()); }
   function answered(c) { return Boolean(c.answer && c.answer.choice); }
   function isHome(c) { return c.kind === "Home" || c.id === "home" || c.id === "remember"; }   // remember: the reminder at the top of Home, never a post
-  function open() { return cards.filter(function (c) { return live(c) && !answered(c) && !isHome(c); }).sort(function (a, b) { return (b.order || 0) - (a.order || 0) || String(b.created || "").localeCompare(String(a.created || "")); }); }
+  function open() { return cards.filter(function (c) { return live(c) && !answered(c) && !isHome(c) && !isPage(c); }).sort(function (a, b) { return (b.order || 0) - (a.order || 0) || String(b.created || "").localeCompare(String(a.created || "")); }); }
   function thread(c) {
     var a = c.answer || {}; if (a.thread && a.thread.length) return a.thread;
     var t = []; if (a.text) t.push({ who: "jay", text: a.text, at: a.at }); if (c.teamReply) t.push({ who: "team", text: c.teamReply, at: c.teamReplyAt || "" }); return t;
@@ -103,6 +103,7 @@
   function dots() {
     var fresh = open().filter(isNew).length;
     document.getElementById("d-feed").hidden = !fresh;
+    var dp = document.getElementById("d-plans"); if (dp) dp.hidden = !pending2();
     try { if (navigator.setAppBadge) { if (fresh) navigator.setAppBadge(fresh); else navigator.clearAppBadge(); } } catch (e) {}
   }
   var watcher = ("IntersectionObserver" in window) ? new IntersectionObserver(function (entries) {
@@ -123,6 +124,8 @@
     if (view === "tell") return renderTell();
     if (view === "done") return renderDone();
     if (view === "home") return renderHome();
+    if (view === "week") return renderWeek();
+    if (view === "plans") return renderPlans();
     renderPosts();
   }
 
@@ -662,7 +665,7 @@
     metaTheme.setAttribute("content", "#0b1022");
     var q = query.toLowerCase();
     var list = cards.filter(function (c) {
-      if (isHome(c)) return false;
+      if (isHome(c) || c.kind === "Week" || c.id === "week") return false;
       if (!q) return answered(c) || !live(c);
       var a = c.answer || {};
       return [c.title, c.body, c.more, c.copy, c.kind, c.author, a.choice, thread(c).map(function (m) { return m.text; }).join(" ")].join(" ").toLowerCase().indexOf(q) !== -1;
@@ -719,6 +722,120 @@
     sheet.addEventListener("touchend", function (e) { if (y0 === null) return; var d = e.changedTouches[0].clientY - y0; y0 = null; sheet.style.transform = ""; if (d > 90) closeSheet(); });
   })();
 
+
+  // =====================================================================================================
+  // WEEK and PLANS (Fable review 2, upgrade 1 - 16 November 2026). Data model in jay-assistant/system/feed.md:
+  //   the "week" card  {"id":"week","kind":"Week","week":{"headline"?,"days":[{"date","main"?,"people"?,"blocks"?,"evening"?,"note"?}]}}
+  //   plan cards       {"id":"plan-...","kind":"Plan","title","plan":{"date","time"?,"where"?,"with"?,"state":"booked|pay|send","why"?,"backup"?,
+  //                     "price"?,"url"?,"message"?,"to"?,"chat"?,"links"?}}
+  // A plan arrives already booked: Jay answers No or Other options. Only "pay" and "send" ask him to do anything.
+  // =====================================================================================================
+  var KIND_COL = { people: "#FFC46B", move: "#7CC795", work: "#C88A55", study: "#9FB4FF", mind: "#C6B4EE", appointment: "#9DB2C7", rest: "#E8C9A6", travel: "#8C7B70", food: "#F2A65A", trip: "#7FD4E0" };
+  function isPage(c) { return c.kind === "Week" || c.kind === "Plan" || c.id === "week"; }
+  function kcol(k) { return KIND_COL[k] || "#B9C2DE"; }
+  function dateOf(s) { var t = new Date(String(s) + "T00:00:00"); return isNaN(t) ? null : t; }
+  function dShort(s) { var t = dateOf(s); return t ? t.toLocaleDateString("en-GB", { weekday: "short" }) : ""; }
+  function dNum(s) { var t = dateOf(s); return t ? String(t.getDate()) : ""; }
+  function dLong(s) { var t = dateOf(s); return t ? t.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }) : ""; }
+  function hue(name) { var h = 0, s = String(name || ""); for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360; return h; }
+  function face(name) { var n = String(name || "").trim(); var ini = n.split(/\s+/).map(function (w) { return w[0] || ""; }).join("").slice(0, 2).toUpperCase(); return '<span class="pf" title="' + esc(n) + '" style="--h:' + hue(n) + '">' + esc(ini) + '</span>'; }
+  function faces(list, max) { list = list || []; max = max || 4; return '<span class="faces">' + list.slice(0, max).map(face).join("") + (list.length > max ? '<span class="pf more">+' + (list.length - max) + '</span>' : '') + '</span>'; }
+  function planCards() { return cards.filter(function (c) { return c.kind === "Plan" && c.plan && live(c); }); }
+  function planState(c) {
+    var a = (c.answer || {}).choice || "";
+    if (/^no\b/i.test(a)) return "no";
+    if (/other options/i.test(a)) return "options";
+    if (/booked it|paid/i.test(a)) return "booked";
+    if (/sent it/i.test(a)) return "booked";
+    return c.plan.state || "booked";
+  }
+  function pending2() { return planCards().filter(function (c) { var s = planState(c); return s === "pay" || s === "send"; }).length; }
+
+  // ---------------- Week ----------------
+  var weekAsked = {};
+  function renderWeek() {
+    metaTheme.setAttribute("content", "#0b1022");
+    var wc = card("week"), w = (wc && wc.week) || null, today = isoDay(now());
+    if (!w || !(w.days || []).length) { feed.innerHTML = '<div class="page wk"><h2>Your week</h2><p>Your team draws this with the next Morning - every day, who you are seeing, and any evening still free.</p></div>'; return; }
+    var days = w.days.slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+    var withPeople = days.filter(function (d) { return (d.people || []).length; }).length;
+    var free = days.filter(function (d) { return isFree(d) && d.date >= today; }).length;
+    var span = dLong(days[0].date).replace(/ [A-Z][a-z]+$/, "") + " to " + dLong(days[days.length - 1].date);
+    var out = '<header class="wk-h"><small>' + esc(span) + '</small><h2>' + esc(w.headline || "Your week") + '</h2>' +
+      '<p><b>' + withPeople + '</b> day' + (withPeople === 1 ? '' : 's') + ' with people' + (free ? ' · <b class="glow-t">' + free + '</b> evening' + (free === 1 ? '' : 's') + ' still free' : ' · every evening has a plan') + '</p></header>';
+    // the strip: seven days in one glance
+    out += '<div class="wk-strip" role="list">' + days.map(function (d) {
+      var cls = (d.date === today ? " today" : "") + (d.date < today ? " past" : "") + (isFree(d) && d.date >= today ? " free" : "");
+      var m = d.main || {}, ppl = d.people || [];
+      return '<a role="listitem" class="wk-dot' + cls + '" href="#day-' + esc(d.date) + '" data-act="wkjump" data-date="' + esc(d.date) + '" style="--k:' + kcol(m.kind) + '"><small>' + esc(dShort(d.date)) + '</small><b>' + esc(dNum(d.date)) + '</b><i>' + (ppl.length ? esc(initials(ppl.join(" ")) || ppl.length) : (isFree(d) ? '' : '')) + '</i></a>';
+    }).join("") + '</div>';
+    out += '<div class="wk-days">' + days.map(function (d) { return dayCard(d, today); }).join("") + '</div>';
+    out += '<button type="button" class="updated wk-upd" data-act="refresh">' + (w.updated || wc.created ? "Drawn " + esc(when(w.updated || wc.created)) + " by your team · tap to refresh" : "Tap to refresh") + '</button>';
+    var keep = feed.scrollTop;
+    feed.innerHTML = '<div class="page wk">' + out + '</div>';
+    feed.scrollTop = keep;
+  }
+  function isFree(d) { return d.evening === "free" || (!d.main && !(d.blocks || []).some(function (b) { return (mins(b.time) || 0) >= 17 * 60; })); }
+  function dayCard(d, today) {
+    var m = d.main || null, past = d.date < today, isToday = d.date === today, free = isFree(d) && !past;
+    var blocks = (d.blocks || []).slice().sort(function (a, b) { return (mins(a.time) || 0) - (mins(b.time) || 0); });
+    var head = '<div class="wd-h"><span class="wd-d"><small>' + esc(isToday ? "Today" : dShort(d.date)) + '</small><b>' + esc(dNum(d.date)) + '</b></span>' +
+      (m ? '<div class="wd-main"><span class="k" style="--k:' + kcol(m.kind) + '"></span><div><b>' + esc(m.title) + '</b><span>' + esc([m.time, m.where].filter(Boolean).join(" · ")) + '</span></div></div>' : '<div class="wd-main none"><div><b>' + (past ? "A quieter day" : "Nothing planned yet") + '</b></div></div>') +
+      ((d.people || []).length ? faces(d.people) : '') + '</div>';
+    var chips = blocks.length ? '<div class="wd-blocks">' + blocks.map(function (b) { return '<span class="chip" style="--k:' + kcol(b.kind) + '"><i></i>' + esc(b.time ? b.time + " " : "") + esc(b.title) + '</span>'; }).join("") + '</div>' : '';
+    var note = d.note ? '<p class="wd-note">' + fmt(d.note) + '</p>' : '';
+    var slot = free ? '<button type="button" class="slot" data-act="fillday" data-date="' + esc(d.date) + '">' + (weekAsked[d.date] ? I.tick + ' The team is on it' : '<span class="spark"></span>Evening free - fill it for me') + '</button>' : '';
+    var plan = m && m.plan && card(m.plan) ? '<button type="button" class="wd-link" data-act="toplan" data-id="' + esc(m.plan) + '">The plan' + I.right + '</button>' : '';
+    return '<section class="wd' + (isToday ? " today" : "") + (past ? " past" : "") + '" id="day-' + esc(d.date) + '">' + head + chips + note + slot + plan + '</section>';
+  }
+
+  // ---------------- Plans ----------------
+  var showNo = false;
+  function renderPlans(focusId) {
+    metaTheme.setAttribute("content", "#0b1022");
+    var all = planCards().sort(function (a, b) { return (String(a.plan.date) + (a.plan.time || "")).localeCompare(String(b.plan.date) + (b.plan.time || "")); });
+    var groups = { pay: [], send: [], booked: [], options: [], no: [] };
+    all.forEach(function (c) { groups[planState(c)].push(c); });
+    var out = '<header class="wk-h"><small>Already booked as a yes</small><h2>Plans</h2><p>Not for you? Tap <b>No</b> or <b>Other options</b>. You are only asked to pay or to send your own words.</p></header>';
+    if (!all.length) out += '<p class="pl-empty">No plans on the board yet - your team adds them as they are made.</p>';
+    if (groups.pay.length) out += '<div class="lab pl-lab">Yours to pay</div>' + groups.pay.map(planCard).join("");
+    if (groups.send.length) out += '<div class="lab pl-lab">Yours to send</div>' + groups.send.map(planCard).join("");
+    if (groups.options.length) out += '<div class="lab pl-lab">Finding other options</div>' + groups.options.map(planCard).join("");
+    if (groups.booked.length) out += '<div class="lab pl-lab">Booked</div>' + groups.booked.map(planCard).join("");
+    if (groups.no.length) out += '<button type="button" class="pl-nos" data-act="shownos">' + (showNo ? "Hide" : "Show") + ' the ' + groups.no.length + ' you said no to</button>' + (showNo ? groups.no.map(planCard).join("") : '');
+    feed.innerHTML = '<div class="page wk pl">' + out + '</div>';
+    if (focusId) { var el = document.getElementById("pl-" + focusId); if (el) { el.scrollIntoView({ block: "center" }); el.classList.add("flash"); } }
+  }
+  function planCard(c) {
+    var p = c.plan, st = planState(c), id = esc(c.id), a = c.answer || {};
+    var date = '<span class="wd-d"><small>' + esc(dShort(p.date)) + '</small><b>' + esc(dNum(p.date)) + '</b></span>';
+    var meta = [p.time, p.where].filter(Boolean).join(" · ");
+    var tag = st === "pay" ? '<span class="tag pay">Yours to pay</span>' : st === "send" ? '<span class="tag send">Yours to send</span>' : st === "options" ? '<span class="tag opt">Finding options</span>' : st === "no" ? '<span class="tag no">Said no</span>' : '<span class="tag ok">' + I.tick + 'Booked</span>';
+    var body = '<div class="pl-top">' + date + '<div class="pl-t"><b>' + esc(c.title) + '</b><span>' + esc(meta) + '</span></div>' + ((p.with || []).length ? faces(p.with, 3) : '') + '</div>' + tag;
+    if (p.why) body += '<p class="pl-why">' + fmt(p.why) + '</p>';
+    if (st === "pay" && p.price) body += '<div class="pl-price"><b>' + esc(p.price) + '</b>' + (p.priceNote ? '<span>' + esc(p.priceNote) + '</span>' : '') + '</div>';
+    if (st === "send" && p.message) body += '<div class="pl-msg"><small>' + esc(p.to ? "To " + p.to : "Your words") + '</small><q>' + esc(p.message) + '</q></div>';
+    if (p.backup) body += '<p class="pl-backup"><span>Backup</span>' + fmt(p.backup) + '</p>';
+    var links = (p.links || []).filter(function (x) { return safeUrl(x.url); });
+    if (links.length) body += '<div class="pl-links">' + links.map(function (x) { return '<a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.label) + I.out + '</a>'; }).join("") + '</div>';
+    if (c.teamReply) body += '<p class="pl-reply"><b>Your team</b> ' + fmt(c.teamReply) + '</p>';
+    var btns = "";
+    if (st === "pay") btns = (safeUrl(p.url) ? '<a class="pbtn main" href="' + esc(p.url) + '" target="_blank" rel="noopener">Pay' + (/^£/.test(String(p.price || "")) ? ' ' + esc(String(p.price).split(" ")[0]) : '') + I.out + '</a>' : '') + '<button type="button" class="pbtn" data-act="plan" data-id="' + id + '" data-answer="Booked it">Booked it</button>';
+    else if (st === "send") btns = '<button type="button" class="pbtn main" data-act="plansend" data-id="' + id + '">' + I.copy + (safeUrl(p.chat) ? 'Copy and open chat' : 'Copy the words') + '</button><button type="button" class="pbtn" data-act="plan" data-id="' + id + '" data-answer="Sent it">Sent it</button>';
+    if (st === "pay" || st === "send" || st === "booked") btns += '<button type="button" class="pbtn ghost" data-act="plan" data-id="' + id + '" data-answer="No">No</button><button type="button" class="pbtn ghost" data-act="plan" data-id="' + id + '" data-answer="Other options">Other options</button>';
+    if (st === "no" || st === "options") btns = '<button type="button" class="pbtn ghost" data-act="plan" data-id="' + id + '" data-answer="Yes after all">Yes after all</button>';
+    return '<article class="pl-c st-' + st + '" id="pl-' + id + '">' + body + '<div class="pl-btns">' + btns + '</div><div class="status" id="s-' + id + '"></div></article>';
+  }
+  function answerPlan(id, ans, b) {
+    var c = card(id); if (!c) return;
+    var prev = c.answer;
+    c.answer = Object.assign({}, c.answer || {}, { choice: ans, at: new Date().toISOString() });
+    renderPlans(id);
+    toast(ans === "No" ? "Dropped - the team takes it out and tells anyone who needs to know" : ans === "Other options" ? "The team is finding other options" : ans === "Yes after all" ? "Back on" : "✓ " + ans, false);
+    post({ op: "answer", id: id, choice: ans }).then(function (d) { if (d.answer) c.answer = d.answer; if (view === "plans") renderPlans(); dots(); })
+      .catch(function () { c.answer = prev; renderPlans(id); toast("Couldn't save - check your signal and tap again", false); });
+  }
+
   // ---- the Switchboard ----
   function load() {
     if (!api || !key) { render(); return; }
@@ -732,7 +849,8 @@
         if (sheetFor && sheetMode === "chat") { var ch = document.getElementById("chat"), c = card(sheetFor); if (ch && c && thread(c).length) { ch.innerHTML = thread(c).map(bubble).join(""); markSeen(sheetFor); } }
         var typing = document.activeElement && /TEXTAREA|INPUT/.test(document.activeElement.tagName);
         if (!typing && !pending) {
-          if (view === "home") render();
+          if (view === "home" || view === "week") render();
+          else if (view === "plans") { var st0 = feed.scrollTop; renderPlans(); feed.scrollTop = st0; dots(); }
           else if (view === "feed") { var cur = currentPost(); applyMode(); dots(); renderPosts(cur); }
           else if (view === "done" && !query) renderDone(); else dots();
         }
@@ -776,6 +894,24 @@
     else if (act === "history") go("done");
     else if (act === "backfeed") go("feed");
     else if (act === "refresh") { b.textContent = "Refreshing…"; load(); }
+    else if (act === "wkjump") { e.preventDefault(); var el = document.getElementById("day-" + b.dataset.date); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); }
+    else if (act === "fillday") {
+      var dd = b.dataset.date; if (weekAsked[dd]) return;
+      weekAsked[dd] = true; renderWeek();
+      post({ op: "note", text: "Fill my " + dLong(dd) + " evening - a plan with people if there is one, a backup that needs nobody (tapped on the Week page)" })
+        .then(function () { toast("✓ Asked - the plan lands on Plans, already booked", false); })
+        .catch(function () { delete weekAsked[dd]; renderWeek(); toast("Couldn't send - check your signal and tap again", false); });
+    }
+    else if (act === "toplan") { go("plans"); renderPlans(id); }
+    else if (act === "plan") answerPlan(id, b.dataset.answer, b);
+    else if (act === "shownos") { showNo = !showNo; renderPlans(); }
+    else if (act === "plansend") {
+      var pp = c && c.plan; if (!pp) return;
+      copyText(pp.message || "", function (ok) {
+        status(id, ok ? "Copied - paste it, send it, then tap Sent it" : "Hold the words above to copy them", !ok);
+        if (ok && safeUrl(pp.chat)) window.open(pp.chat, "_blank", "noopener");
+      });
+    }
     else if (act === "remember") { rememberNudge++; renderHome(); }
     else if (act === "day") { dayOpen = !dayOpen; renderHome(); }
     else if (act === "archive") openArchive();
@@ -814,7 +950,7 @@
     } else if (act === "install") { if (!deferred) return; deferred.prompt(); deferred.userChoice.finally(function () { deferred = null; renderTell(); }); }
   }, true);
 
-  ["home", "feed", "tell"].forEach(function (v) {
+  ["home", "week", "plans", "feed", "tell"].forEach(function (v) {
     document.getElementById("tab-" + v).addEventListener("click", function () {
       if (view === v) { feed.scrollTo({ top: 0, behavior: "smooth" }); return; }
       go(v);
@@ -834,6 +970,6 @@
 
   if (window.Sky) Sky.mount(document.getElementById("sky"), now);
   try { var cached = JSON.parse(ls("feed-cache") || "null"); if (cached) { cards = cached.cards || []; notes = cached.notes || []; } } catch (e) {}
-  render();
+  (function () { var v = new URLSearchParams(location.search).get("v"); if (v === "week" || v === "plans" || v === "feed" || v === "tell") go(v); else render(); })();
   load();
 })();
