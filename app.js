@@ -179,6 +179,7 @@
     (h.highlights || []).forEach(function (x) { if (x.until && daysTo(x.until) !== null && daysTo(x.until) < 0) return; out += highlight(x); });
     out += foodBlock(h.food, d);
     out += teamBlock(h.team);
+    out += moneyBlock(h.money);
     out += todoBlock(h.todo || h.outstanding || [], h.todoMore || h.outstandingMore);
     out += aheadBlock(h.ahead || [], d);
     out += friendsBlock(h.people, d);
@@ -331,6 +332,16 @@
     return '<section class="glass soft"><div class="sec-h"><span class="lab">Done for you</span><span class="aside">' + (today ? today + " today" : "") + '</span></div><div class="dfy">' +
       shown.map(function (x) { return '<div>' + I.tick + '<span>' + fmt(x.text) + '</span></div>'; }).join("") +
       (rest > 0 ? '<button type="button" class="more" data-act="dfy">and ' + rest + ' more</button>' : (dfyOpen && items.length > 3 ? '<button type="button" class="more" data-act="dfy">Show fewer</button>' : '')) + '</div></section>';
+  }
+  // Money (Switchboard version 14, Starling): {line:"£182 free this week", pots:[{name,left,budget}], spentThisWeek, at}.
+  function moneyBlock(m) {
+    if (!m || !m.line) return "";
+    var pots = (m.pots || []).filter(function (x) { return x && x.name; }).slice(0, 6);
+    return '<section class="glass money"><div class="lab">Money this week</div><div class="m-line">' + esc(m.line) + '</div>' +
+      (m.spentThisWeek ? '<p class="m-sub">' + esc(m.spentThisWeek) + ' spent since Monday</p>' : '') +
+      (pots.length ? '<div class="m-pots">' + pots.map(function (x) {
+        return '<span class="m-pot"><small>' + esc(x.name) + '</small><b>' + esc(x.left) + '</b>' + (x.budget ? '<i>of ' + esc(x.budget) + '</i>' : '') + '</span>';
+      }).join("") + '</div>' : '') + '</section>';
   }
   function countdownBlock(list) {
     var tiles = list.map(function (c) { return { n: daysTo(c.date), label: c.label }; }).filter(function (c) { return c.n !== null && c.n >= 0; }).sort(function (a, b) { return a.n - b.n; }).slice(0, 4);
@@ -741,8 +752,16 @@
   function face(name) { var n = String(name || "").trim(); var ini = n.split(/\s+/).map(function (w) { return w[0] || ""; }).join("").slice(0, 2).toUpperCase(); return '<span class="pf" title="' + esc(n) + '" style="--h:' + hue(n) + '">' + esc(ini) + '</span>'; }
   function faces(list, max) { list = list || []; max = max || 4; return '<span class="faces">' + list.slice(0, max).map(face).join("") + (list.length > max ? '<span class="pf more">+' + (list.length - max) + '</span>' : '') + '</span>'; }
   function planCards() { return cards.filter(function (c) { return c.kind === "Plan" && c.plan && live(c); }); }
+  // The yes scale (lab, 30 November 2026 - his own idea, journal 25 November): how he feels about a booked plan,
+  // so a quiet "not feeling it" reaches the team in the morning, not after. And a reason with every No or Other
+  // options (his Telegram 18:57 Thu 19 November) - one tap, never typed.
+  var FEELINGS = ["Can't wait", "Fine", "Not feeling it"];
+  var REASONS = ["They can't make it", "Too tired", "Too far", "Cost", "Wrong day or time", "Not feeling it"];
+  var reasonFor = null;  // {id, ans} while the reason chips are open on a card
+  function feelingOf(c) { var m = /^Feeling: (.+)$/.exec((c.answer || {}).choice || ""); return m ? m[1] : ""; }
   function planState(c) {
     var a = (c.answer || {}).choice || "";
+    if (/^feeling:/i.test(a)) return c.plan.state || "booked";
     if (/^no\b/i.test(a)) return "no";
     if (/other options/i.test(a)) return "options";
     if (/booked it|paid/i.test(a)) return "booked";
@@ -824,14 +843,30 @@
     else if (st === "send") btns = '<button type="button" class="pbtn main" data-act="plansend" data-id="' + id + '">' + I.copy + (safeUrl(p.chat) ? 'Copy and open chat' : 'Copy the words') + '</button><button type="button" class="pbtn" data-act="plan" data-id="' + id + '" data-answer="Sent it">Sent it</button>';
     if (st === "pay" || st === "send" || st === "booked") btns += '<button type="button" class="pbtn ghost" data-act="plan" data-id="' + id + '" data-answer="No">No</button><button type="button" class="pbtn ghost" data-act="plan" data-id="' + id + '" data-answer="Other options">Other options</button>';
     if (st === "no" || st === "options") btns = '<button type="button" class="pbtn ghost" data-act="plan" data-id="' + id + '" data-answer="Yes after all">Yes after all</button>';
-    return '<article class="pl-c st-' + st + '" id="pl-' + id + '">' + body + '<div class="pl-btns">' + btns + '</div><div class="status" id="s-' + id + '"></div></article>';
+    // The yes scale: only on a plan the team booked, from today on.
+    var feel = "";
+    if (st === "booked" && (c.plan.state || "booked") === "booked" && String(p.date) >= isoDay(now())) {
+      var cur = feelingOf(c);
+      feel = '<div class="pl-feel"><small>How do you feel about it?</small><div>' + FEELINGS.map(function (f) {
+        return '<button type="button" class="fchip' + (cur === f ? ' on' : '') + '" data-act="planfeel" data-id="' + id + '" data-feel="' + esc(f) + '">' + esc(f) + '</button>';
+      }).join("") + '</div></div>';
+    }
+    // The reason chips replace the buttons while open.
+    if (reasonFor && reasonFor.id === c.id) {
+      btns = '<div class="pl-why-pick"><small>' + (reasonFor.ans === "No" ? "What's stopping it?" : "What would suit better?") + '</small><div>' + REASONS.map(function (r) {
+        return '<button type="button" class="fchip" data-act="planreason" data-id="' + id + '" data-reason="' + esc(r) + '">' + esc(r) + '</button>';
+      }).join("") + '<button type="button" class="fchip ghost" data-act="planreason" data-id="' + id + '" data-reason="">Skip</button><button type="button" class="fchip ghost" data-act="planreasoncancel" data-id="' + id + '">Cancel</button></div></div>';
+      feel = "";
+    }
+    return '<article class="pl-c st-' + st + '" id="pl-' + id + '">' + body + feel + '<div class="pl-btns">' + btns + '</div><div class="status" id="s-' + id + '"></div></article>';
   }
   function answerPlan(id, ans, b) {
     var c = card(id); if (!c) return;
     var prev = c.answer;
     c.answer = Object.assign({}, c.answer || {}, { choice: ans, at: new Date().toISOString() });
     renderPlans(id);
-    toast(ans === "No" ? "Dropped - the team takes it out and tells anyone who needs to know" : ans === "Other options" ? "The team is finding other options" : ans === "Yes after all" ? "Back on" : "✓ " + ans, false);
+    toast(/^No\b/.test(ans) ? "Dropped - the team takes it out and tells anyone who needs to know" : /^Other options/.test(ans) ? "The team is finding other options" : ans === "Yes after all" ? "Back on" :
+      /^Feeling: Not feeling it/.test(ans) ? "Noted - the team swaps it by noon" : /^Feeling: /.test(ans) ? "✓ " + ans.replace(/^Feeling: /, "") : "✓ " + ans, false);
     post({ op: "answer", id: id, choice: ans }).then(function (d) { if (d.answer) c.answer = d.answer; if (view === "plans") renderPlans(); dots(); })
       .catch(function () { c.answer = prev; renderPlans(id); toast("Couldn't save - check your signal and tap again", false); });
   }
@@ -903,7 +938,14 @@
         .catch(function () { delete weekAsked[dd]; renderWeek(); toast("Couldn't send - check your signal and tap again", false); });
     }
     else if (act === "toplan") { go("plans"); renderPlans(id); }
-    else if (act === "plan") answerPlan(id, b.dataset.answer, b);
+    else if (act === "plan") {
+      var pa = b.dataset.answer;
+      if (pa === "No" || pa === "Other options") { reasonFor = { id: id, ans: pa }; renderPlans(id); return; }
+      answerPlan(id, pa, b);
+    }
+    else if (act === "planreason") { var rf = reasonFor; reasonFor = null; if (!rf) return; answerPlan(id, rf.ans + (b.dataset.reason ? " - " + b.dataset.reason : ""), b); }
+    else if (act === "planreasoncancel") { reasonFor = null; renderPlans(id); }
+    else if (act === "planfeel") { var fc = card(id); var ff = b.dataset.feel; if (fc && feelingOf(fc) === ff) return; answerPlan(id, "Feeling: " + ff, b); }
     else if (act === "shownos") { showNo = !showNo; renderPlans(); }
     else if (act === "plansend") {
       var pp = c && c.plan; if (!pp) return;
